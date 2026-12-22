@@ -1,0 +1,44 @@
+name: Terminal360 OIDC Check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  oidc-check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Verify OIDC identity
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import base64
+          import urllib.request
+
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          separator = "&" if "?" in url else "?"
+
+          request = urllib.request.Request(
+              url + separator + "audience=sts.amazonaws.com",
+              headers={
+                  "Authorization": "Bearer " +
+                  os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+              }
+          )
+
+          response = json.load(urllib.request.urlopen(request))
+          payload = response["value"].split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+
+          print("Subject:", claims["sub"])
+          print("Audience:", claims["aud"])
+          PY
