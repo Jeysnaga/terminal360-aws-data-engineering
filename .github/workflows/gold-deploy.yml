@@ -2,6 +2,12 @@
 
 on:
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Confirm Gold script deployment to AWS"
+        required: true
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -104,11 +110,68 @@ jobs:
           print("Gold deployment safety check passed")
           '
 
+      - name: Authenticate for deployment
+        if: inputs.deploy == true
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-deploy-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+          unset-current-credentials: true
+
+      - name: Verify live Gold object
+        if: inputs.deploy == true
+        working-directory: infrastructure/terraform-itc
+        run: |
+          python3 - <<'PY'
+          import boto3, json, os, subprocess
+
+          plan = json.loads(subprocess.check_output([
+              "terraform", "show", "-json",
+              os.environ["RUNNER_TEMP"] + "/terminal360.tfplan"
+          ]))
+          r = next(r for r in plan["resource_changes"]
+                   if r["address"] == "module.batch_platform.aws_s3_object.gold_script")
+          before = r["change"]["before"]
+          after = r["change"]["after"]
+
+          assert before["bucket"] == after["bucket"]
+          assert before["key"] == after["key"]
+
+          changed = {k for k in before.keys() | after.keys()
+                     if before.get(k) != after.get(k)}
+          assert changed <= {"source_hash", "version_id", "etag"}
+
+          obj = boto3.client("s3").head_object(
+              Bucket=before["bucket"], Key=before["key"]
+          )
+          assert before.get("version_id") and obj.get("VersionId") == before["version_id"], "Unexpected live object version"
+          print("Live S3 object verified")
+          PY
+
+      - name: Terraform Apply
+        if: inputs.deploy == true
+        working-directory: infrastructure/terraform-itc
+        run: |
+          terraform apply -input=false -lock-timeout=2m -no-color "$RUNNER_TEMP/terminal360.tfplan"
+
+      - name: Verify deployed Gold script
+        if: inputs.deploy == true
+        run: |
+          aws s3api get-object \
+            --bucket jeya-terminal360-itc-datalake-743737183475 \
+            --key scripts/gold/silver_to_gold.py \
+            "$RUNNER_TEMP/deployed_gold.py" > /dev/null
+
+          cmp src/gold/silver_to_gold.py "$RUNNER_TEMP/deployed_gold.py"
+          echo "Deployment verified successfully"
+
       - name: Cleanup sensitive files
         if: always()
         run: |
           rm -f infrastructure/terraform-itc/github.auto.tfvars.json
           rm -f "$RUNNER_TEMP/terminal360.tfplan"
           rm -f "$RUNNER_TEMP/terminal360-plan.log"
+
 
 
