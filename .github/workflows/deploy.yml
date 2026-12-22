@@ -1,0 +1,125 @@
+﻿name: Terminal360 CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Confirm Terminal360 code deployment"
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: terminal360-itc-terraform
+  cancel-in-progress: false
+
+jobs:
+  terraform-plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements-ci.txt
+          python scripts/download_wheels.py
+          python -m unittest discover -s tests -v
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+
+      - name: Authenticate with AWS
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+
+      - name: Load deployment configuration
+        working-directory: infrastructure/terraform-itc
+        env:
+          TFVARS_JSON: ${{ secrets.TERMINAL360_TFVARS_JSON }}
+        run: |
+          test -n "$TFVARS_JSON"
+          umask 077
+          printf '%s' "$TFVARS_JSON" > github.auto.tfvars.json
+
+      - name: Terraform initialise
+        working-directory: infrastructure/terraform-itc
+        run: terraform init -input=false
+
+      - name: Terraform validate
+        working-directory: infrastructure/terraform-itc
+        run: terraform validate
+
+      - name: Terraform state-based plan
+        working-directory: infrastructure/terraform-itc
+        run: |
+          terraform plan -refresh=false -input=false -lock-timeout=2m -no-color -out="$RUNNER_TEMP/terminal360.tfplan" > "$RUNNER_TEMP/terminal360-plan.log" 2>&1 || {
+            grep '^Error:' "$RUNNER_TEMP/terminal360-plan.log" || true
+            exit 1
+          }
+
+      - name: Review entire deployment plan
+        working-directory: infrastructure/terraform-itc
+        run: |
+          python ../../scripts/verify_release.py "$RUNNER_TEMP/terminal360.tfplan" plan
+
+      - name: Authenticate for deployment
+        if: inputs.deploy == true
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-deploy-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+          unset-current-credentials: true
+
+      - name: Verify current AWS resources
+        if: inputs.deploy == true
+        working-directory: infrastructure/terraform-itc
+        run: |
+          python ../../scripts/verify_release.py "$RUNNER_TEMP/terminal360.tfplan" before
+
+      - name: Deploy Terminal360
+        if: inputs.deploy == true
+        working-directory: infrastructure/terraform-itc
+        run: |
+          terraform apply -input=false -lock-timeout=2m -no-color "$RUNNER_TEMP/terminal360.tfplan"
+
+      - name: Verify deployment
+        if: inputs.deploy == true
+        working-directory: infrastructure/terraform-itc
+        run: |
+          python ../../scripts/verify_release.py "$RUNNER_TEMP/terminal360.tfplan" after
+
+      - name: Cleanup sensitive files
+        if: always()
+        run: |
+          rm -f infrastructure/terraform-itc/github.auto.tfvars.json
+          rm -f "$RUNNER_TEMP/terminal360.tfplan"
+          rm -f "$RUNNER_TEMP/terminal360-plan.log"
+
+
