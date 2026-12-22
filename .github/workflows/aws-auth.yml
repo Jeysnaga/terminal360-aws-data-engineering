@@ -1,0 +1,28 @@
+name: Terminal360 AWS Authentication
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  authenticate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Authenticate with AWS using OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-role
+          aws-region: eu-west-2
+          role-session-name: Terminal360-GitHub
+          role-duration-seconds: 900
+          allowed-account-ids: '743737183475'
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
