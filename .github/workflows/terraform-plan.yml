@@ -87,6 +87,13 @@ jobs:
           print("Add:", sum("create" in a for a in changes))
           print("Change:", sum("update" in a for a in changes))
           print("Destroy or replace:", sum("delete" in a for a in changes))
+          for r in plan.get("resource_changes", []):
+              c = r["change"]
+              if c["actions"] != ["no-op"]:
+                  before = c.get("before") or {}
+                  after = c.get("after") or {}
+                  keys = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+                  print(r["address"], c["actions"], "Attributes:", keys)
           sys.exit(any("delete" in a for a in changes))
           '
 
@@ -96,3 +103,4 @@ jobs:
           rm -f infrastructure/terraform-itc/github.auto.tfvars.json
           rm -f "$RUNNER_TEMP/terminal360.tfplan"
           rm -f "$RUNNER_TEMP/terminal360-plan.log"
+
