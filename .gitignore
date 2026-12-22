@@ -1,0 +1,31 @@
+# Merge these rules into your existing .gitignore; do NOT replace it.
+.env
+.env.*
+!.env.example
+.venv*/
+.ci-venv/
+__pycache__/
+*.pyc
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+*.auto.tfvars
+*.auto.tfvars.json
+crash.log
+vendor/wheels/
+data/
+
+# Additional security exclusions
+*.tfvars
+*.tfvars.json
+*.pbix
+*.pbit
+*.csv
+*.key
+*.pfx
+*.p12
+*.pem
+!config/rds-ca-bundle.pem
+.aws/

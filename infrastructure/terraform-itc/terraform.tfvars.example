@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars locally, or set TF_VAR_* in Jenkins.
+aws_profile = "aws-data-engineering-jeya"
+# pipeline_notification_email = "YOUR_APPROVED_EMAIL"
+enable_source_bootstrap = false
+enable_streaming = false
+enable_stream_schedule = false
+enable_batch_schedule = false
+enable_quicksight = false
+redshift_monthly_rpu_hours = 100

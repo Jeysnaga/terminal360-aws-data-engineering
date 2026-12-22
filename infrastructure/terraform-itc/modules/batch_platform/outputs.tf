@@ -1,0 +1,14 @@
+output "bucket_name" { value = module.s3.bucket_name }
+output "bucket_arn" { value = module.s3.bucket_arn }
+output "vpc_id" { value = module.vpc.vpc_id }
+output "private_subnet_ids" { value = module.vpc.private_subnet_ids }
+output "rds_identifier" { value = module.rds.db_instance_identifier }
+output "full_job_name" { value = aws_glue_job.bronze_ingestion.name }
+output "watermark_job_name" { value = aws_glue_job.initialize_watermarks.name }
+output "jdbc_job_name" { value = "${var.project_name}-glue-jdbc-test" }
+output "bootstrap_job_name" { value = try(aws_glue_job.bootstrap[0].name, null) }
+output "redshift_namespace" { value = aws_redshiftserverless_namespace.terminal360.namespace_name }
+output "redshift_address" { value = aws_redshiftserverless_workgroup.terminal360.endpoint[0].address }
+output "redshift_security_group_id" { value = aws_security_group.redshift.id }
+output "redshift_copy_role_arn" { value = aws_iam_role.redshift.arn }
+output "warehouse_loader_role_name" { value = aws_iam_role.warehouse_loader.name }

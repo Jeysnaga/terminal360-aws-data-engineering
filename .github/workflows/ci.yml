@@ -1,0 +1,51 @@
+name: Terminal360 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Test and Validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements-ci.txt
+
+      - name: Download Glue dependencies
+        run: python scripts/download_wheels.py
+
+      - name: Python syntax validation
+        run: python -m compileall -q src scripts tests
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.17.2'
+
+      - name: Terraform format check
+        run: terraform -chdir=infrastructure/terraform-itc fmt -check -recursive
+
+      - name: Terraform initialise
+        run: terraform -chdir=infrastructure/terraform-itc init -backend=false -input=false
+
+      - name: Terraform validate
+        run: terraform -chdir=infrastructure/terraform-itc validate
