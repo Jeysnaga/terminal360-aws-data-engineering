@@ -1,0 +1,101 @@
+﻿name: Terminal360 Streaming Pipeline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terminal360-streaming
+  cancel-in-progress: false
+
+jobs:
+  run-streaming:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      BUCKET: jeya-terminal360-itc-datalake-743737183475
+      PRODUCER: jeya-terminal360-itc-stream-producer
+
+    steps:
+      - name: Authenticate with AWS
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+
+      - name: Generate and validate streaming events
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          count_objects() {
+            aws s3api list-objects-v2 \
+              --bucket "$BUCKET" \
+              --prefix "$1/streaming/events/" \
+              --output json |
+              jq '(.Contents // []) | length'
+          }
+
+          bronze_before=$(count_objects bronze)
+          silver_before=$(count_objects silver)
+
+          for type in TANK_OCCUPANCY PRODUCT_MOVEMENT ENERGY_READING
+          do
+            metadata=$(aws lambda invoke \
+              --function-name "$PRODUCER" \
+              --cli-binary-format raw-in-base64-out \
+              --payload "{\"event_type\":\"$type\"}" \
+              "$RUNNER_TEMP/event.json")
+
+            echo "$metadata" | jq -e \
+              '.StatusCode == 200 and .FunctionError == null'
+
+            event_id=$(jq -er '.event_id' "$RUNNER_TEMP/event.json")
+
+            echo "Generated $type: $event_id"
+
+            key=""
+            for attempt in $(seq 1 24)
+            do
+              key=$(aws s3api list-objects-v2 \
+                --bucket "$BUCKET" \
+                --prefix silver/streaming/events/ \
+                --output json |
+                jq -r --arg suffix "/$event_id.json" \
+                '[.Contents[]? | .Key | select(endswith($suffix))] | first // empty')
+
+              if [ -n "$key" ]; then
+                break
+              fi
+
+              sleep 5
+            done
+
+            test -n "$key"
+
+            aws s3 cp "s3://$BUCKET/$key" - \
+              --only-show-errors |
+              jq -e --arg id "$event_id" --arg type "$type" \
+              '.event_id == $id and .event_type == $type and .is_synthetic == true'
+
+            echo "$type: Silver validation PASSED"
+          done
+
+          bronze_after=$(count_objects bronze)
+          silver_after=$(count_objects silver)
+
+          echo "Bronze before: $bronze_before"
+          echo "Bronze after: $bronze_after"
+          echo "Silver before: $silver_before"
+          echo "Silver after: $silver_after"
+          echo "New Bronze objects: $((bronze_after-bronze_before))"
+          echo "New Silver objects: $((silver_after-silver_before))"
+
+          test "$((bronze_after-bronze_before))" -ge 3
+          test "$((silver_after-silver_before))" -ge 3
