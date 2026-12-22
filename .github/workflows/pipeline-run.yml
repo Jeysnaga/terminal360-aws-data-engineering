@@ -1,0 +1,117 @@
+﻿name: Terminal360 Pipeline Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_pipeline:
+        description: "Run incremental pipeline to Redshift"
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: terminal360-itc-terraform
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    if: github.ref == 'refs/heads/main' && inputs.run_pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: eu-west-2
+      AWS_PAGER: ""
+      PIPELINE_ARN: arn:aws:states:eu-west-2:743737183475:stateMachine:jeya-terminal360-itc-batch-pipeline
+
+    steps:
+      - name: Authenticate with AWS
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+
+      - name: Check current pipeline status
+        run: |
+          running=$(aws stepfunctions list-executions \
+            --state-machine-arn "$PIPELINE_ARN" \
+            --status-filter RUNNING \
+            --max-items 1 \
+            --query 'length(executions)' \
+            --output text)
+
+          if [ "$running" != "0" ]; then
+            echo "A pipeline execution is already running."
+            exit 1
+          fi
+
+      - name: Start and monitor Terminal360 pipeline
+        run: |
+          execution=$(aws stepfunctions start-execution \
+            --state-machine-arn "$PIPELINE_ARN" \
+            --name "github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --input '{}' \
+            --query executionArn \
+            --output text)
+
+          echo "Execution: $execution"
+          echo "EXECUTION_ARN=$execution" >> "$GITHUB_ENV"
+
+          deadline=$((SECONDS + 3000))
+
+          while [ "$SECONDS" -lt "$deadline" ]; do
+
+            status=$(aws stepfunctions describe-execution \
+              --execution-arn "$execution" \
+              --query status \
+              --output text)
+
+            echo "Pipeline status: $status"
+
+            case "$status" in
+              SUCCEEDED)
+                echo "Terminal360 pipeline completed successfully"
+                exit 0
+                ;;
+              FAILED|ABORTED|TIMED_OUT|PENDING_REDRIVE)
+                echo "Inspect execution in AWS Step Functions"
+                exit 1
+                ;;
+              RUNNING)
+                sleep 15
+                ;;
+              *)
+                echo "Unexpected pipeline status"
+                exit 1
+                ;;
+            esac
+          done
+
+          echo "Monitoring timed out. Check AWS before retrying."
+          exit 1
+
+      - name: Verify Redshift warehouse loading
+        run: |
+          aws stepfunctions describe-execution \
+            --execution-arn "$EXECUTION_ARN" \
+            --query output \
+            --output json |
+          python3 -c '
+          import json, sys
+          result = json.loads(json.load(sys.stdin))
+          manifest = result["warehouse_manifest"]["Payload"]
+          status = result["warehouse_status"]["Payload"]["status"]
+          assert status == "FINISHED"
+          assert manifest["table_count"] == 5
+          print("Warehouse load:", status)
+          print("Validated Gold tables:", manifest["table_count"])
+          print("Expected manifest rows:", manifest["total_expected_rows"])
+          '
+
