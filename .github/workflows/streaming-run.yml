@@ -2,6 +2,12 @@
 
 on:
   workflow_dispatch:
+    inputs:
+      events_per_type:
+        description: 'Number of events per event type (1-30)'
+        required: true
+        default: '10'
+        type: number
 
 permissions:
   contents: read
@@ -15,11 +21,12 @@ jobs:
   run-streaming:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
 
     env:
       BUCKET: jeya-terminal360-itc-datalake-743737183475
       PRODUCER: jeya-terminal360-itc-stream-producer
+      EVENTS_PER_TYPE: ${{ inputs.events_per_type }}
 
     steps:
       - name: Authenticate with AWS
@@ -34,6 +41,14 @@ jobs:
         run: |
           set -euo pipefail
 
+          if ! [[ "$EVENTS_PER_TYPE" =~ ^([1-9]|[12][0-9]|30)$ ]]; then
+            echo "Events per type must be between 1 and 30"
+            exit 1
+          fi
+
+          expected=$((EVENTS_PER_TYPE * 3))
+          echo "Expected events: $expected"
+
           count_objects() {
             aws s3api list-objects-v2 \
               --bucket "$BUCKET" \
@@ -45,6 +60,8 @@ jobs:
           bronze_before=$(count_objects bronze)
           silver_before=$(count_objects silver)
 
+          for round in $(seq 1 "$EVENTS_PER_TYPE")
+          do
           for type in TANK_OCCUPANCY PRODUCT_MOVEMENT ENERGY_READING
           do
             metadata=$(aws lambda invoke \
@@ -87,6 +104,8 @@ jobs:
             echo "$type: Silver validation PASSED"
           done
 
+          done
+
           bronze_after=$(count_objects bronze)
           silver_after=$(count_objects silver)
 
@@ -97,5 +116,6 @@ jobs:
           echo "New Bronze objects: $((bronze_after-bronze_before))"
           echo "New Silver objects: $((silver_after-silver_before))"
 
-          test "$((bronze_after-bronze_before))" -ge 3
-          test "$((silver_after-silver_before))" -ge 3
+          test "$((bronze_after-bronze_before))" -ge "$expected"
+          test "$((silver_after-silver_before))" -ge "$expected"
+
