@@ -1,7 +1,7 @@
 """Terminal360 demo run, started from GitHub Actions.
 
-Counts in Redshift -> Singapore incremental pipeline -> global batch -> counts again.
-Read-only apart from starting the two Step Functions. Results also go to the job summary page.
+Counts in Redshift -> one Step Function for all three countries -> counts again.
+Read-only apart from starting that Step Function. Results also go to the job summary page.
 """
 import json, os, sys, time
 from datetime import datetime, timezone
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 ACCOUNT, REGION = "743737183475", "eu-west-2"
 BUCKET = f"jeya-terminal360-itc-datalake-{ACCOUNT}"
 ARN = f"arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:"
+ALL_COUNTRIES = ARN + "jeya-terminal360-v2-all-countries"
 SINGAPORE, GLOBAL = ARN + "jeya-terminal360-itc-batch-pipeline", ARN + "jeya-terminal360-v2-global"
 WORKGROUP, DATABASE = "jeya-terminal360-itc-warehouse-wg", "terminal360_dw"
 TABLE = "terminal360_fact_product_movements"
@@ -62,19 +63,28 @@ def rows_read(s3, since):
     return next(t for t in m["tables"] if t["table"] == TABLE)["source_count"]
 
 
-def run(sf, arn, label, wait=15):
+def running(sf, arn):
+    return bool(sf.list_executions(stateMachineArn=arn, statusFilter="RUNNING", maxResults=1)["executions"])
+
+
+def run(sf, wait=15):
     name = f"github-{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', int(time.time()))}"
-    ex = sf.start_execution(stateMachineArn=arn, name=name, input="{}")["executionArn"]
-    start = time.time()
+    ex = sf.start_execution(stateMachineArn=ALL_COUNTRIES, name=name, input="{}")["executionArn"]
+    start, step = time.time(), "AcquireLock"
     while True:
-        status = sf.describe_execution(executionArn=ex)["status"]
-        print(f"{label}: {status} ({int(time.time() - start)} s)", flush=True)
-        if status == "SUCCEEDED":
-            return
-        if status != "RUNNING":
-            raise SystemExit(f"{label} pipeline {status}. Open the execution in AWS Step Functions.")
-        if time.time() - start > 2400:
-            raise SystemExit(f"{label} pipeline is still running after 40 minutes. Check AWS before retrying.")
+        d = sf.describe_execution(executionArn=ex)
+        for e in sf.get_execution_history(executionArn=ex, reverseOrder=True, maxResults=30)["events"]:
+            entered = e.get("stateEnteredEventDetails", {}).get("name")
+            if entered and entered not in ("ReleaseFailed", "Notify", "Failed"):
+                step = entered
+                break
+        if d["status"] == "SUCCEEDED":
+            return print("All countries: SUCCEEDED", flush=True)
+        if d["status"] != "RUNNING":
+            raise SystemExit(f"{step} {d['status']}: {d.get('error', '')}. Open the execution in AWS Step Functions.")
+        print(f"{step}: RUNNING ({int(time.time() - start)} s)", flush=True)
+        if time.time() - start > 4200:
+            raise SystemExit("Still running after 70 minutes. Check AWS before retrying.")
         time.sleep(wait)
 
 
@@ -82,8 +92,8 @@ def main():
     import boto3
     s = boto3.Session(region_name=REGION)
     s3, sf, rs = s.client("s3"), s.client("stepfunctions"), s.client("redshift-data")
-    for arn, label in ((SINGAPORE, "Singapore"), (GLOBAL, "Global")):
-        if sf.list_executions(stateMachineArn=arn, statusFilter="RUNNING", maxResults=1)["executions"]:
+    for arn, label in ((ALL_COUNTRIES, "All countries"), (SINGAPORE, "Singapore"), (GLOBAL, "Global")):
+        if running(sf, arn):
             raise SystemExit(f"The {label} pipeline is already running. Wait for it to finish.")
 
     say("## Terminal360 incremental load")
@@ -92,7 +102,7 @@ def main():
     table(["Country", "Movements"], [[n, before.get(r, (0, 0))[0]] for r, n in NAMES.items()])
 
     since = datetime.now(timezone.utc)
-    run(sf, SINGAPORE, "Singapore")
+    run(sf)
     read, silver = rows_read(s3, since), silver_rows(s3)
     added = silver["target_count"] - silver_before
     say("### 2. Singapore: only changed rows were read")
@@ -107,7 +117,6 @@ def main():
         ["Rejected by quality checks", silver["rejected_count"]],
         ["**Unique rows in Silver**", silver["target_count"]]])
 
-    run(sf, GLOBAL, "Global")
     after = warehouse(rs)
     def change(r):
         n = after.get(r, (0, 0))[0] - before.get(r, (0, 0))[0]
