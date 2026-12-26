@@ -1,0 +1,51 @@
+name: Terminal360 Live Sensor Demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_demo:
+        description: "Send simulated sensor readings and follow them to Redshift"
+        required: true
+        type: boolean
+        default: false
+      stop_flink:
+        description: "Stop Flink at the end (it is charged by the hour)"
+        required: true
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: terminal360-v2-streaming
+  cancel-in-progress: false
+
+jobs:
+  stream:
+    name: Follow live readings
+    if: github.ref == 'refs/heads/main' && inputs.run_demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Authenticate with AWS
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+
+      - name: Install the AWS library
+        run: pip install -q boto3
+
+      - name: Send, check, load, compare
+        env:
+          STOP_FLINK: ${{ inputs.stop_flink }}
+        run: python scripts/demo_stream_run.py
