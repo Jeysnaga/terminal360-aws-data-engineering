@@ -1,0 +1,44 @@
+name: Terminal360 Demo Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_pipeline:
+        description: "Run the Singapore and global incremental load, and compare the counts"
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: terminal360-itc-terraform
+  cancel-in-progress: false
+
+jobs:
+  demo:
+    name: Load and compare counts
+    if: github.ref == 'refs/heads/main' && inputs.run_pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Authenticate with AWS
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::743737183475:role/jeya-terminal360-itc-github-role
+          aws-region: eu-west-2
+          allowed-account-ids: '743737183475'
+
+      - name: Install the AWS library
+        run: pip install -q boto3
+
+      - name: Count, load, count again
+        run: python scripts/demo_run.py
